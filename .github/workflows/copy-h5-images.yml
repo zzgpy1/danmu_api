@@ -23,34 +23,26 @@ jobs:
       - name: Login Docker Hub
         run: echo "${{ secrets.DOCKER_PASSWORD }}" | docker login -u "${{ secrets.DOCKER_USERNAME }}" --password-stdin
 
-      - name: Diagnose
-        continue-on-error: true
-        run: |
-          exec > >(tee copy.log) 2>&1
-          for u in \
-            "https://hub.docker.com/v2/users/systemsom/" \
-            "https://hub.docker.com/v2/repositories/systemsom/80h5/" \
-            "https://hub.docker.com/v2/repositories/systemsom/27h5/" \
-            "https://hub.docker.com/v2/repositories/systemsom/?page_size=100" ; do
-            code=$(curl -s -o /tmp/o -w "%{http_code}" "$u")
-            echo "HTTP $code  $u"
-            head -c 400 /tmp/o; echo; echo
-          done
-          echo "---- skopeo inspect src"
-          skopeo --insecure-policy inspect --raw "docker://systemsom/80h5:26.02.07" 2>&1 | head -20 || true
-
-      - name: Copy images
+      - name: Probe GHCR and copy
         continue-on-error: true
         env:
           DU: ${{ secrets.DOCKER_USERNAME }}
         run: |
-          exec >> >(tee -a copy.log) 2>&1
-          set -x
-          for pair in systemsom/80h5:26.02.07 systemsom/27h5:latest; do
+          exec > >(tee copy.log) 2>&1
+          for pair in liangminmx/80h5:latest liangminmx/27h5:latest; do
             src="${pair%:*}"; tag="${pair##*:}"; repo="${src##*/}"
-            echo "==== ${src}:${tag} -> ${DU}/${repo}:${tag}"
-            skopeo --insecure-policy copy --all \
-              "docker://${src}:${tag}" "docker://${DU}/${repo}:${tag}" || echo "FAILED ${src}:${tag}"
+            echo "===== GHCR ${src}:${tag}"
+            TK=$(curl -s "https://ghcr.io/token?scope=repository:${src}:pull&service=ghcr.io" | jq -r '.token // empty')
+            if [ -z "$TK" ]; then echo "no token"; continue; fi
+            echo "-- tags/list:"
+            curl -s -H "Authorization: Bearer $TK" "https://ghcr.io/v2/${src}/tags/list" | head -c 600; echo
+            echo "-- manifest:"
+            curl -s -H "Authorization: Bearer $TK" \
+              -H "Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json" \
+              "https://ghcr.io/v2/${src}/manifests/${tag}" | head -c 400; echo
+            echo "-- copy to ${DU}/${repo}:${tag}"
+            skopeo --insecure-policy copy --all --dest-authfile "$HOME/.docker/config.json" \
+              "docker://ghcr.io/${src}:${tag}" "docker://${DU}/${repo}:${tag}" || echo "FAILED ${src}:${tag}"
           done
 
       - name: Verify
