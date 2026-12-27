@@ -7,20 +7,37 @@ on:
   pull_request:
     branches:
       - main
-  workflow_dispatch:  # 允许手动触发，方便验证凭据配置是否生效
+  workflow_dispatch:
 
 jobs:
+  # 先检查凭据是否配好：配了就构建，没配就跳过。
+  # 不用再手动建 ENABLE_DOCKER_PUSH 变量（大小写、Secrets/Variables 容易搞错）。
+  # 如果你想临时关掉构建，在 Variables 里加 ENABLE_DOCKER_PUSH = false 即可。
+  check_credentials:
+    runs-on: ubuntu-latest
+    outputs:
+      enabled: ${{ steps.check.outputs.enabled }}
+    steps:
+      - name: Check Docker Hub credentials
+        id: check
+        env:
+          DOCKER_U: ${{ secrets.DOCKER_USERNAME }}
+          DOCKER_P: ${{ secrets.DOCKER_PASSWORD }}
+        run: |
+          if [ -n "$DOCKER_U" ] && [ -n "$DOCKER_P" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "已检测到 Docker Hub 凭据，账号：$DOCKER_U"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=跳过构建::未配置 DOCKER_USERNAME / DOCKER_PASSWORD（需要在 Secrets 里建，不是 Variables）"
+          fi
+
   build:
-    # fork 仓库默认没有 DOCKER_USERNAME / DOCKER_PASSWORD，登录必失败。
-    # 上游只给 pull_request 加了 fork 判断，push 到自己 fork 的 main 仍然会跑，所以这里补一道开关。
-    # 要用自己的 Docker Hub 推镜像：Settings → Secrets 配 DOCKER_USERNAME、DOCKER_PASSWORD，
-    # 再到 Settings → Variables 加 ENABLE_DOCKER_PUSH = true。
-    # 不需要自己构建镜像（直接用上游镜像就行）则什么都不用配，此任务会自动跳过。
-    if: ${{ vars.ENABLE_DOCKER_PUSH == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) }}
+    needs: check_credentials
+    if: ${{ needs.check_credentials.outputs.enabled == 'true' && vars.ENABLE_DOCKER_PUSH != 'false' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) }}
     runs-on: ubuntu-latest
 
     steps:
-      # 检出代码
       - name: Checkout code
         uses: actions/checkout@v4
 
@@ -31,6 +48,7 @@ jobs:
           VERSION=$(grep "VERSION:" danmu_api/configs/globals.js | sed -E "s/.*VERSION: '(.*)'.*/\1/")
           echo "VERSION=$VERSION" >> $GITHUB_ENV
           echo "读到版本号：$VERSION"
+
       # 根据分支设置版本号后缀
       - name: Set version suffix
         run: |
