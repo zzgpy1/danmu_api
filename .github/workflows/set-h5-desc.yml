@@ -1,0 +1,84 @@
+name: Set H5 Image Descriptions
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/set-h5-desc.yml"
+      - "h5desc-trigger.txt"
+
+permissions:
+  contents: write
+
+jobs:
+  desc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Verify source and compare digest
+        continue-on-error: true
+        run: |
+          exec > >(tee out.log) 2>&1
+          for r in systemsome/80h5 systemsome/27h5; do
+            echo "==== $r"
+            echo -n "hub api: "
+            curl -s -o /dev/null -w "%{http_code}\n" "https://hub.docker.com/v2/repositories/$r/"
+            TK=$(curl -s "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${r}:pull" | jq -r '.token // empty')
+            echo -n "digest: "
+            curl -sI -H "Authorization: Bearer $TK" \
+              -H "Accept: application/vnd.docker.distribution.manifest.v2+json" \
+              "https://registry-1.docker.io/v2/${r}/manifests/latest" | grep -i docker-content-digest || echo "(no digest)"
+          done
+          for r in zzgpy/80h5 zzgpy/27h5; do
+            echo "==== $r"
+            echo -n "digest: "
+            TK=$(curl -s "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${r}:pull" | jq -r '.token // empty')
+            curl -sI -H "Authorization: Bearer $TK" \
+              -H "Accept: application/vnd.docker.distribution.manifest.v2+json" \
+              "https://registry-1.docker.io/v2/${r}/manifests/latest" | grep -i docker-content-digest || echo "(no digest)"
+          done
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Login hub api and PATCH description
+        env:
+          DU: ${{ secrets.DOCKER_USERNAME }}
+          DP: ${{ secrets.DOCKER_PASSWORD }}
+        run: |
+          exec >> >(tee -a out.log) 2>&1
+          JWT=$(curl -s -X POST "https://hub.docker.com/v2/users/login" \
+            -H 'Content-Type: application/json' \
+            -d "{\"username\":\"$DU\",\"password\":\"$DP\"}" | jq -r '.token // empty')
+          if [ -z "$JWT" ]; then echo "LOGIN FAILED"; exit 1; fi
+          echo "login ok"
+          for r in 80h5 27h5; do
+            python3 -c "import json,sys;print(json.dumps({'full_description':open(sys.argv[1]).read()}))" "h5desc/$r.md" > /tmp/body.json
+            echo "---- PATCH $DU/$r"
+            code=$(curl -s -o /tmp/resp -w "%{http_code}" -X PATCH \
+              "https://hub.docker.com/v2/repositories/$DU/$r/" \
+              -H "Authorization: JWT $JWT" -H 'Content-Type: application/json' --data @/tmp/body.json)
+            echo "HTTP $code"
+            head -c 400 /tmp/resp; echo
+          done
+          echo "---- verify"
+          for r in 80h5 27h5; do
+            echo "== $DU/$r overview"
+            curl -s "https://hub.docker.com/v2/repositories/$DU/$r/" | jq -r '.full_description' | head -20
+          done
+
+      - name: Publish log to ci-log branch
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          [ -f out.log ] || echo "no log" > out.log
+          git config --global user.name "gh-actions"
+          git config --global user.email "actions@github.com"
+          git clone -q --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" out || exit 0
+          cp out.log out/copy-log.txt
+          cd out
+          git checkout -q -b ci-log 2>/dev/null || true
+          git add copy-log.txt
+          git commit -qm "desc log $(date -u +%FT%TZ)" || true
+          git push -q -f origin ci-log || true
