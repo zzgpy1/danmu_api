@@ -1,4 +1,4 @@
-name: Build ARM64 H5 Images v2
+name: Build ARM64 H5 Images v3
 
 on:
   workflow_dispatch:
@@ -27,9 +27,7 @@ jobs:
         continue-on-error: true
         run: |
           exec > >(tee out.log) 2>&1
-          set -x
           mkdir -p r80 r27
-
           docker pull -q systemsome/80h5:26.02.07
           c=$(docker create systemsome/80h5:26.02.07)
           docker cp "$c:/80h5" r80/80h5 || echo "cp /80h5 failed"
@@ -37,9 +35,7 @@ jobs:
           docker cp "$c:/etc/nginx/conf.d" r80/conf.d || true
           docker rm -f "$c" >/dev/null 2>&1 || true
           echo "---- 80h5 nginx.conf"; cat r80/nginx.conf
-          echo "---- 80h5 conf.d"; ls -la r80/conf.d; cat r80/conf.d/*.conf 2>/dev/null | head -40
-          echo "---- 80h5 game dir"; du -sh r80/80h5; ls r80/80h5 | head -15
-
+          echo "---- 80h5 game dir"; du -sh r80/80h5 2>/dev/null; ls r80/80h5 2>/dev/null | head -15
           docker pull -q systemsome/27h5:latest
           c=$(docker create systemsome/27h5:latest)
           docker cp "$c:/var/www/html" r27/html || echo "cp html failed"
@@ -47,10 +43,10 @@ jobs:
           docker cp "$c:/etc/supervisord.conf" r27/supervisord.conf || true
           docker cp "$c:/etc/alpine-release" r27/alpine-release || true
           docker rm -f "$c" >/dev/null 2>&1 || true
-          echo "---- 27h5 alpine"; cat r27/alpine-release
-          echo "---- 27h5 http.d"; cat r27/http.d/default.conf 2>/dev/null | head -60
+          echo "---- 27h5 alpine"; cat r27/alpine-release 2>/dev/null
+          echo "---- 27h5 http.d"; head -60 r27/http.d/default.conf 2>/dev/null
           echo "---- 27h5 supervisord.conf"; cat r27/supervisord.conf 2>/dev/null
-          echo "---- 27h5 html"; du -sh r27/html; ls r27/html | head -15
+          echo "---- 27h5 html"; du -sh r27/html 2>/dev/null; ls r27/html 2>/dev/null | head -15
           df -h /
 
       - name: Write Dockerfiles
@@ -58,31 +54,14 @@ jobs:
         run: |
           exec >> >(tee -a out.log) 2>&1
           if [ -d r80/80h5 ]; then
-            cat > Dockerfile.80h5 <<'EOF'
-FROM nginx:1.27.4-alpine
-COPY r80/nginx.conf /etc/nginx/nginx.conf
-COPY r80/conf.d/ /etc/nginx/conf.d/
-COPY r80/80h5/ /80h5/
-EXPOSE 80 3080
-EOF
+            printf '%s\n' "FROM nginx:1.27.4-alpine" "COPY r80/nginx.conf /etc/nginx/nginx.conf" "COPY r80/conf.d/ /etc/nginx/conf.d/" "COPY r80/80h5/ /80h5/" "EXPOSE 80 3080" > Dockerfile.80h5
             echo "==== Dockerfile.80h5"; cat Dockerfile.80h5
           fi
           if [ -d r27/html ]; then
-            VER=$(cat r27/alpine-release 2>/dev/null | cut -d. -f1,2)
-            [ -z "$VER" ] && VER=3.19
-            cat > Dockerfile.27h5 <<EOF
-FROM alpine:${VER}
-RUN apk add --no-cache nginx php82 php82-fpm openrc supervisor \\
- && mkdir -p /run/nginx /run/php /var/www/html
-COPY r27/http.d/default.conf /etc/nginx/http.d/default.conf
-COPY r27/supervisord.conf /etc/supervisord.conf
-COPY r27/html/ /var/www/html/
-RUN chmod 644 /etc/nginx/http.d/*.conf \\
- && chown -R nginx:nginx /var/www/html
-EXPOSE 80
-CMD ["/usr/bin/supervisord","-c","/etc/supervisord.conf"]
-EOF
-            echo "==== Dockerfile.27h5 (base alpine:$VER)"; cat Dockerfile.27h5
+            VER=$(cut -d. -f1,2 r27/alpine-release 2>/dev/null)
+            if [ -z "$VER" ]; then VER=3.19; fi
+            printf '%s\n' "FROM alpine:${VER}" "RUN apk add --no-cache nginx php82 php82-fpm openrc supervisor" "RUN mkdir -p /run/nginx /run/php /var/www/html" "COPY r27/http.d/default.conf /etc/nginx/http.d/default.conf" "COPY r27/supervisord.conf /etc/supervisord.conf" "COPY r27/html/ /var/www/html/" "RUN chmod 644 /etc/nginx/http.d/*.conf" "RUN chown -R nginx:nginx /var/www/html" "EXPOSE 80" 'CMD ["/usr/bin/supervisord","-c","/etc/supervisord.conf"]' > Dockerfile.27h5
+            echo "==== Dockerfile.27h5 base alpine:$VER"; cat Dockerfile.27h5
           fi
 
       - name: Build and push arm64
@@ -93,10 +72,10 @@ EOF
           exec >> >(tee -a out.log) 2>&1
           docker run --privileged --rm tonistiigi/binfmt --install arm64 >/dev/null 2>&1 || true
           for n in 80h5 27h5; do
-            [ -f "Dockerfile.$n" ] || { echo "no Dockerfile.$n"; continue; }
-            echo "==== build $n (arm64)"
+            if [ ! -f "Dockerfile.$n" ]; then echo "no Dockerfile.$n"; continue; fi
+            echo "==== build $n arm64"
             if docker build --platform linux/arm64 -f "Dockerfile.$n" -t "$DU/$n:arm64" . ; then
-              docker image inspect "$DU/$n:arm64" --format "OK arch={{.Architecture}} size={{.Size}}"
+              docker image inspect "$DU/$n:arm64" --format 'OK arch={{.Architecture}} size={{.Size}}'
               docker push "$DU/$n:arm64" && echo "PUSHED $n:arm64" || echo "PUSH FAILED $n"
             else
               echo "BUILD FAILED $n"
@@ -116,5 +95,5 @@ EOF
           cd out
           git checkout -q -b ci-log 2>/dev/null || true
           git add copy-log.txt
-          git commit -qm "arm64 v2 log $(date -u +%FT%TZ)" || true
+          git commit -qm "arm64 v3 log $(date -u +%FT%TZ)" || true
           git push -q -f origin ci-log || true
