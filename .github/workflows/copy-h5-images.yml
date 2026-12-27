@@ -34,17 +34,23 @@ jobs:
         run: |
           exec > >(tee copy.log) 2>&1
           set -x
-          echo "DU=$DU"
-          for src in systemsom/80h5 systemsom/27h5; do
+
+          # --- 诊断：直接问 registry 要 tag 列表 ---
+          for r in systemsom/80h5 systemsom/27h5; do
+            echo "==== registry tags for $r"
+            TK=$(curl -fsSL "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${r}:pull" | jq -r .token) || true
+            curl -sS -H "Authorization: Bearer $TK" "https://registry-1.docker.io/v2/${r}/tags/list" || true
+            echo
+          done
+
+          # --- 实际复制（按已知 tag）---
+          for pair in systemsom/80h5:26.02.07 systemsom/27h5:latest; do
+            src="${pair%:*}"
+            tag="${pair##*:}"
             repo="${src##*/}"
-            echo "==== ${src} -> ${DU}/${repo}"
-            tags=$(curl -fsSL "https://hub.docker.com/v2/repositories/${src}/tags/?page_size=100" | jq -r '.results[].name')
-            echo "tags: $tags"
-            for t in $tags; do
-              echo "---- ${src}:${t}"
-              skopeo --insecure-policy --retry-times 3 copy --all \
-                "docker://${src}:${t}" "docker://${DU}/${repo}:${t}" || echo "FAILED ${src}:${t}"
-            done
+            echo "==== ${src}:${tag} -> ${DU}/${repo}:${tag}"
+            skopeo --insecure-policy --retry-times 3 copy --all \
+              "docker://${src}:${tag}" "docker://${DU}/${repo}:${tag}" || echo "FAILED ${src}:${tag}"
           done
 
       - name: Verify
@@ -54,8 +60,10 @@ jobs:
         run: |
           for r in 80h5 27h5; do
             echo "== ${DU}/${r} ==" | tee -a copy.log
-            curl -fsSL "https://hub.docker.com/v2/repositories/${DU}/${r}/tags/?page_size=20" \
-              | jq -r '.results[] | "\(.name)  \(.images[0].architecture)  \(.full_size) bytes  \(.last_updated)"' | tee -a copy.log || true
+            TK=$(curl -fsSL "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${DU}/${r}:pull" | jq -r .token) || true
+            curl -sS -H "Authorization: Bearer $TK" "https://registry-1.docker.io/v2/${DU}/${r}/tags/list" | tee -a copy.log || true
+            echo | tee -a copy.log
+            skopeo --insecure-policy inspect "docker://${DU}/${r}:latest" 2>&1 | head -40 | tee -a copy.log || true
           done
 
       - name: Publish log to ci-log branch
