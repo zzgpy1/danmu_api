@@ -7,6 +7,10 @@ on:
         description: "源镜像，空格分隔"
         required: false
         default: "systemsom/80h5 systemsom/27h5"
+  push:
+    paths:
+      - ".github/workflows/copy-h5-images.yml"
+      - "copy-trigger.txt"
 
 jobs:
   copy:
@@ -29,7 +33,8 @@ jobs:
           SOURCES: ${{ inputs.sources }}
         run: |
           set -euo pipefail
-          for src in $SOURCES; do
+          SRC_LIST="${SOURCES:-systemsom/80h5 systemsom/27h5}"
+          for src in $SRC_LIST; do
             repo="${src##*/}"
             echo "::group::${src} -> ${DU}/${repo}"
             tags=$(curl -fsSL "https://hub.docker.com/v2/repositories/${src}/tags/?page_size=100" | jq -r '.results[].name')
