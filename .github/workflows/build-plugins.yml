@@ -3,13 +3,12 @@ name: Build Plugins
 # main 有新提交（含 PR 合入产生的 merge commit）后，自动构建 Forward 与 Loon
 # 插件并上传到分发 Gist 替换旧版；也可手动 workflow_dispatch 触发。
 #
-# 前置条件（仓库管理员手动配置一次）：
-#   Settings → Secrets and variables → Actions → 新增 Secret：GIST_TOKEN
-#   值为 classic PAT，只勾 gist 权限（fine-grained token 不支持 Gist API）。
-#   缺失时上传步骤会明确报错并让 job 失败，不会静默跳过。
-#
-# 分发 Gist：https://gist.github.com/huangxd-/efef37c0c3d7962d44fc02926e911362
-# raw 地址不带 commit hash，始终指向最新版，插件安装地址长期不变。
+# ⚠️ fork 注意：这个工作流把产物推到上游作者 huangxd- 名下的 Gist，
+#    fork 仓库里既没有 GIST_TOKEN，也无权改别人的 Gist，跑了必然是红的。
+#    因此默认跳过，需要自己发布插件时按下面步骤打开：
+#      1. 自己建一个 public gist，把 GIST_ID / GIST_OWNER 改成你的；
+#      2. Settings → Secrets 加 GIST_TOKEN（classic PAT，只勾 gist）；
+#      3. Settings → Variables 加 ENABLE_PLUGIN_PUBLISH = true。
 
 on:
   push:
@@ -30,6 +29,7 @@ env:
 
 jobs:
   build-and-upload:
+    if: ${{ vars.ENABLE_PLUGIN_PUBLISH == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

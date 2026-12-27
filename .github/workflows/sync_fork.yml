@@ -1,44 +1,89 @@
 name: Fork Sync
 
+# 每天把上游 huangxd-/danmu_api 的 main 合并进本 fork 的 main。
+#
+# 为什么重写：原来的做法直接用 aormsby/Fork-Sync-With-Upstream-action + GITHUB_TOKEN。
+# GitHub 不允许 GITHUB_TOKEN 推送对 .github/workflows/ 的改动，而上游 2026-12-26
+# 新增/修改了工作流文件（build-plugins.yml、docker-image.yml），于是同步这一步被拒，
+# 整个工作流变红（run 52059368103）。
+#
+# 新的做法：自己 git merge，合并完把 .github/workflows 还原成本仓库现有版本，
+# 这样本次推送就不含工作流改动，GITHUB_TOKEN 就能推了。
+# 副作用也是想要的效果：上游那些要它自己仓库 secret 的工作流不会覆盖你的版本。
+
 permissions:
-    contents: write
+  contents: write
 
 on:
-    schedule:
-        - cron: "0 0 * * *"  # 每天午夜执行
-    workflow_dispatch:  # 允许手动触发
+  schedule:
+    - cron: "0 0 * * *"  # 每天 UTC 00:00（北京时间 08:00）
+  workflow_dispatch:  # 允许手动触发
+
+concurrency:
+  group: fork-sync
+  cancel-in-progress: false
 
 jobs:
-    sync_with_upstream:
-        name: Sync with Upstream
-        runs-on: ubuntu-latest
-        if: ${{ github.event.repository.fork }}
+  sync_with_upstream:
+    name: Sync with Upstream
+    runs-on: ubuntu-latest
+    if: ${{ github.event.repository.fork }}
+    steps:
+      - name: Checkout target repo
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0
 
-        steps:
-            - name: Checkout target repo
-              uses: actions/checkout@v5
-              with:
-                token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Sync upstream (keep this repo's workflows)
+        id: sync
+        run: |
+          set -euo pipefail
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          BEFORE="$(git rev-parse HEAD)"
 
-            - name: Sync Upstream
-              uses: aormsby/Fork-Sync-With-Upstream-action@v3.4.3
-              with:
-                  target_repo_token: ${{ secrets.GITHUB_TOKEN }}
-                  upstream_sync_repo: huangxd-/danmu_api
-                  upstream_sync_branch: main
-                  target_sync_branch: main
-                  test_mode: false
+          git remote add upstream https://github.com/huangxd-/danmu_api.git
+          git fetch --no-tags upstream main:refs/remotes/upstream/main
 
-            - name: Check for new commits
-              if: success()
-              run: echo "Sync completed successfully"
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "already_up_to_date=true" >> "$GITHUB_OUTPUT"
+            echo "上游没有新提交，跳过。"
+            exit 0
+          fi
 
-            - name: Check for Failure
-              if: failure()
-              run: |
-                  echo "[Error] Sync failed. This might be due to:"
-                  echo "1. Changes in the upstream workflow file"
-                  echo "2. Merge conflicts that need manual resolution"
-                  echo "3. Network issues"
-                  echo "Please check the logs and consider manual sync if needed."
-                  exit 1
+          if ! git merge --no-edit upstream/main; then
+            echo "合并出现冲突，改为完全采用上游版本"
+            git merge --abort || true
+            git merge --no-edit -X theirs upstream/main
+          fi
+
+          # 关键一步：把工作流目录还原成本仓库原有内容。
+          # 这样本次要推送的提交里不含 .github/workflows 的改动，
+          # GITHUB_TOKEN 才有权限推送。
+          git checkout "$BEFORE" -- .github/workflows
+          if ! git diff --cached --quiet; then
+            git commit -m "ci: 同步上游后保留本仓库自己的工作流"
+          fi
+
+          if [ "$(git rev-parse HEAD)" = "$BEFORE" ]; then
+            echo "nothing_to_push=true" >> "$GITHUB_OUTPUT"
+            echo "没有需要推送的变更。"
+            exit 0
+          fi
+
+          git push origin HEAD:main
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
+          echo "已同步并推送到 main。"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Fork Sync 结果"
+            echo ""
+            echo "| 项 | 值 |"
+            echo "| --- | --- |"
+            echo "| 已是最新 | ${{ steps.sync.outputs.already_up_to_date }} |"
+            echo "| 已推送 | ${{ steps.sync.outputs.pushed }} |"
+          } >> "$GITHUB_STEP_SUMMARY"
