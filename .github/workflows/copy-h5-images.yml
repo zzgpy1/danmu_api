@@ -1,0 +1,52 @@
+name: Copy H5 Game Images To Docker Hub
+
+on:
+  workflow_dispatch:
+    inputs:
+      sources:
+        description: "源镜像，空格分隔"
+        required: false
+        default: "systemsom/80h5 systemsom/27h5"
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
+
+      - name: Login Docker Hub
+        run: echo "${{ secrets.DOCKER_PASSWORD }}" | docker login -u "${{ secrets.DOCKER_USERNAME }}" --password-stdin
+
+      - name: Setup Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Copy images
+        env:
+          DU: ${{ secrets.DOCKER_USERNAME }}
+          SOURCES: ${{ inputs.sources }}
+        run: |
+          set -euo pipefail
+          for src in $SOURCES; do
+            repo="${src##*/}"
+            echo "::group::${src} -> ${DU}/${repo}"
+            tags=$(curl -fsSL "https://hub.docker.com/v2/repositories/${src}/tags/?page_size=100" | jq -r '.results[].name')
+            echo "源 tag: $(echo $tags | tr '\n' ' ')"
+            for t in $tags; do
+              echo "--> ${src}:${t}"
+              docker buildx imagetools create -t "${DU}/${repo}:${t}" "${src}:${t}"
+            done
+            echo "::endgroup::"
+          done
+
+      - name: Verify
+        env:
+          DU: ${{ secrets.DOCKER_USERNAME }}
+        run: |
+          for r in 80h5 27h5; do
+            echo "== ${DU}/${r} =="
+            curl -fsSL "https://hub.docker.com/v2/repositories/${DU}/${r}/tags/?page_size=20" \
+              | jq -r '.results[] | "\(.name)  \(.images[0].architecture)  \(.full_size) bytes  \(.last_updated)"' || true
+          done
