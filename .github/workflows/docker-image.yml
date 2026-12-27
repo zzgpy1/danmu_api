@@ -7,10 +7,11 @@ on:
   pull_request:
     branches:
       - main
+  workflow_dispatch:  # 允许手动触发，方便验证凭据配置是否生效
 
 jobs:
   build:
-    # ⚠️ fork 仓库默认没有 DOCKER_USERNAME / DOCKER_PASSWORD，登录必失败。
+    # fork 仓库默认没有 DOCKER_USERNAME / DOCKER_PASSWORD，登录必失败。
     # 上游只给 pull_request 加了 fork 判断，push 到自己 fork 的 main 仍然会跑，所以这里补一道开关。
     # 要用自己的 Docker Hub 推镜像：Settings → Secrets 配 DOCKER_USERNAME、DOCKER_PASSWORD，
     # 再到 Settings → Variables 加 ENABLE_DOCKER_PUSH = true。
@@ -29,6 +30,7 @@ jobs:
         run: |
           VERSION=$(grep "VERSION:" danmu_api/configs/globals.js | sed -E "s/.*VERSION: '(.*)'.*/\1/")
           echo "VERSION=$VERSION" >> $GITHUB_ENV
+          echo "读到版本号：$VERSION"
       # 根据分支设置版本号后缀
       - name: Set version suffix
         run: |
