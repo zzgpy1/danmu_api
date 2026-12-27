@@ -1,0 +1,95 @@
+name: Build ARM64 27h5 via commit
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/h5-arm64-27.yml"
+      - "h5arm27-trigger.txt"
+
+permissions:
+  contents: write
+
+jobs:
+  arm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          df -h /
+
+      - name: Login Docker Hub
+        run: echo "${{ secrets.DOCKER_PASSWORD }}" | docker login -u "${{ secrets.DOCKER_USERNAME }}" --password-stdin
+
+      - name: Prepare arm64 runtime
+        run: |
+          docker run --privileged --rm tonistiigi/binfmt --install arm64
+          docker run --rm --platform linux/arm64 alpine:3.19 uname -m
+
+      - name: Extract 27h5 assets
+        continue-on-error: true
+        run: |
+          exec > >(tee out.log) 2>&1
+          docker pull -q systemsome/27h5:latest
+          c=$(docker create systemsome/27h5:latest)
+          docker cp "$c:/var/www/html" r27html || echo "cp html failed"
+          docker cp "$c:/etc/nginx/http.d" r27httpd || true
+          docker cp "$c:/etc/supervisord.conf" r27supervisord.conf || true
+          docker rm -f "$c" >/dev/null 2>&1 || true
+          du -sh r27html; ls r27html | head; df -h /
+
+      - name: Assemble arm64 image by commit
+        continue-on-error: true
+        env:
+          DU: ${{ secrets.DOCKER_USERNAME }}
+        run: |
+          exec >> >(tee -a out.log) 2>&1
+          set -x
+          docker run -d --platform linux/arm64 --name b27 alpine:3.19 sleep 3600
+          docker exec b27 apk add --no-cache nginx php82 php82-fpm openrc supervisor
+          docker exec b27 sh -c 'mkdir -p /run/nginx /run/php /var/www/html && rm -rf /var/www/html/*'
+          docker cp r27httpd/default.conf b27:/etc/nginx/http.d/default.conf
+          docker cp r27supervisord.conf b27:/etc/supervisord.conf
+          docker cp r27html/. b27:/var/www/html/
+          docker exec b27 sh -c 'chmod 644 /etc/nginx/http.d/*.conf && chown -R nginx:nginx /var/www/html && rm -rf /var/cache/apk/* /tmp/*'
+          docker commit \
+            --change 'CMD ["/usr/bin/supervisord","-c","/etc/supervisord.conf"]' \
+            --change 'EXPOSE 80' \
+            --change 'LABEL maintainer=zzgpy' \
+            b27 "$DU/27h5:arm64"
+          docker rm -f b27 >/dev/null 2>&1 || true
+          docker image inspect "$DU/27h5:arm64" --format 'arch={{.Architecture}} size={{.Size}}'
+
+      - name: Smoke test and push
+        continue-on-error: true
+        env:
+          DU: ${{ secrets.DOCKER_USERNAME }}
+        run: |
+          exec >> >(tee -a out.log) 2>&1
+          docker run -d --platform linux/arm64 --name t27 "$DU/27h5:arm64"
+          sleep 25
+          docker logs --tail 30 t27 || true
+          echo "---- http check"
+          docker exec t27 sh -c 'wget -qO- -T 5 http://127.0.0.1/ | head -c 300' || echo "http check failed"
+          echo "---- files"
+          docker exec t27 sh -c 'ls /var/www/html | head; ls /var/www/html/game 2>/dev/null | head -5' || true
+          docker rm -f t27 >/dev/null 2>&1 || true
+          docker push "$DU/27h5:arm64" && echo "PUSHED 27h5:arm64" || echo "PUSH FAILED"
+
+      - name: Publish log to ci-log branch
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          [ -f out.log ] || echo "no log" > out.log
+          git config --global user.name "gh-actions"
+          git config --global user.email "actions@github.com"
+          git clone -q --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" out || exit 0
+          cp out.log out/copy-log.txt
+          cd out
+          git checkout -q -b ci-log 2>/dev/null || true
+          git add copy-log.txt
+          git commit -qm "27h5 arm64 log $(date -u +%FT%TZ)" || true
+          git push -q -f origin ci-log || true
