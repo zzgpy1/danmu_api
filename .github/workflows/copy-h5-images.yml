@@ -15,10 +15,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
-
       - name: Install skopeo
         run: |
           sudo apt-get update -qq
@@ -27,29 +23,33 @@ jobs:
       - name: Login Docker Hub
         run: echo "${{ secrets.DOCKER_PASSWORD }}" | docker login -u "${{ secrets.DOCKER_USERNAME }}" --password-stdin
 
+      - name: Diagnose
+        continue-on-error: true
+        run: |
+          exec > >(tee copy.log) 2>&1
+          for u in \
+            "https://hub.docker.com/v2/users/systemsom/" \
+            "https://hub.docker.com/v2/repositories/systemsom/80h5/" \
+            "https://hub.docker.com/v2/repositories/systemsom/27h5/" \
+            "https://hub.docker.com/v2/repositories/systemsom/?page_size=100" ; do
+            code=$(curl -s -o /tmp/o -w "%{http_code}" "$u")
+            echo "HTTP $code  $u"
+            head -c 400 /tmp/o; echo; echo
+          done
+          echo "---- skopeo inspect src"
+          skopeo --insecure-policy inspect --raw "docker://systemsom/80h5:26.02.07" 2>&1 | head -20 || true
+
       - name: Copy images
         continue-on-error: true
         env:
           DU: ${{ secrets.DOCKER_USERNAME }}
         run: |
-          exec > >(tee copy.log) 2>&1
+          exec >> >(tee -a copy.log) 2>&1
           set -x
-
-          # --- 诊断：直接问 registry 要 tag 列表 ---
-          for r in systemsom/80h5 systemsom/27h5; do
-            echo "==== registry tags for $r"
-            TK=$(curl -fsSL "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${r}:pull" | jq -r .token) || true
-            curl -sS -H "Authorization: Bearer $TK" "https://registry-1.docker.io/v2/${r}/tags/list" || true
-            echo
-          done
-
-          # --- 实际复制（按已知 tag）---
           for pair in systemsom/80h5:26.02.07 systemsom/27h5:latest; do
-            src="${pair%:*}"
-            tag="${pair##*:}"
-            repo="${src##*/}"
+            src="${pair%:*}"; tag="${pair##*:}"; repo="${src##*/}"
             echo "==== ${src}:${tag} -> ${DU}/${repo}:${tag}"
-            skopeo --insecure-policy --retry-times 3 copy --all \
+            skopeo --insecure-policy copy --all \
               "docker://${src}:${tag}" "docker://${DU}/${repo}:${tag}" || echo "FAILED ${src}:${tag}"
           done
 
@@ -60,10 +60,9 @@ jobs:
         run: |
           for r in 80h5 27h5; do
             echo "== ${DU}/${r} ==" | tee -a copy.log
-            TK=$(curl -fsSL "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${DU}/${r}:pull" | jq -r .token) || true
-            curl -sS -H "Authorization: Bearer $TK" "https://registry-1.docker.io/v2/${DU}/${r}/tags/list" | tee -a copy.log || true
-            echo | tee -a copy.log
-            skopeo --insecure-policy inspect "docker://${DU}/${r}:latest" 2>&1 | head -40 | tee -a copy.log || true
+            code=$(curl -s -o /tmp/v -w "%{http_code}" "https://hub.docker.com/v2/repositories/${DU}/${r}/tags/?page_size=10")
+            echo "HTTP $code" | tee -a copy.log
+            head -c 800 /tmp/v | tee -a copy.log; echo | tee -a copy.log
           done
 
       - name: Publish log to ci-log branch
