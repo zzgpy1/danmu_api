@@ -7,9 +7,10 @@ name: Fork Sync
 # 新增/修改了工作流文件（build-plugins.yml、docker-image.yml），于是同步这一步被拒，
 # 整个工作流变红（run 52059368103）。
 #
-# 新的做法：自己 git merge，合并完把 .github/workflows 还原成本仓库现有版本，
-# 这样本次推送就不含工作流改动，GITHUB_TOKEN 就能推了。
-# 副作用也是想要的效果：上游那些要它自己仓库 secret 的工作流不会覆盖你的版本。
+# 新的做法：自己 git merge（--no-commit，先不提交），合并后把 .github/workflows
+# 还原成本仓库现有版本，再一次性提交。这样推送内容里完全不含工作流改动，
+# GITHUB_TOKEN 就能推。
+# 副作用也是想要的效果：上游那些要它自己仓库 secret 的工作流永远不会覆盖你的版本。
 
 permissions:
   contents: write
@@ -52,26 +53,25 @@ jobs:
             exit 0
           fi
 
-          if ! git merge --no-edit upstream/main; then
-            echo "合并出现冲突，改为完全采用上游版本"
+          # 先不提交，避免生成一个「带着上游工作流改动」的 merge commit
+          if ! git merge --no-commit --no-ff upstream/main; then
+            echo "合并有冲突，改为完全采用上游版本"
             git merge --abort || true
-            git merge --no-edit -X theirs upstream/main
+            git merge --no-commit --no-ff -X theirs upstream/main
           fi
 
-          # 关键一步：把工作流目录还原成本仓库原有内容。
-          # 这样本次要推送的提交里不含 .github/workflows 的改动，
-          # GITHUB_TOKEN 才有权限推送。
+          # 关键一步：把工作流目录还原成本仓库原有内容，
+          # 使本次推送的最终内容里不含 .github/workflows 改动。
           git checkout "$BEFORE" -- .github/workflows
-          if ! git diff --cached --quiet; then
-            git commit -m "ci: 同步上游后保留本仓库自己的工作流"
-          fi
 
-          if [ "$(git rev-parse HEAD)" = "$BEFORE" ]; then
+          if git diff --cached --quiet; then
+            git merge --abort || git reset --merge || true
             echo "nothing_to_push=true" >> "$GITHUB_OUTPUT"
-            echo "没有需要推送的变更。"
+            echo "上游只改了工作流文件，无可推送的代码变更，已跳过。"
             exit 0
           fi
 
+          git commit -m "chore: 同步上游 huangxd-/danmu_api 最新代码（保留本仓库工作流）"
           git push origin HEAD:main
           echo "pushed=true" >> "$GITHUB_OUTPUT"
           echo "已同步并推送到 main。"
