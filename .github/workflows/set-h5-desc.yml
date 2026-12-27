@@ -15,31 +15,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Verify source and compare digest
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Diagnose source naming
         continue-on-error: true
         run: |
           exec > >(tee out.log) 2>&1
-          for r in systemsome/80h5 systemsome/27h5; do
-            echo "==== $r"
-            echo -n "hub api: "
-            curl -s -o /dev/null -w "%{http_code}\n" "https://hub.docker.com/v2/repositories/$r/"
-            TK=$(curl -s "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${r}:pull" | jq -r '.token // empty')
-            echo -n "digest: "
-            curl -sI -H "Authorization: Bearer $TK" \
-              -H "Accept: application/vnd.docker.distribution.manifest.v2+json" \
-              "https://registry-1.docker.io/v2/${r}/manifests/latest" | grep -i docker-content-digest || echo "(no digest)"
+          for n in systemsome systemsom; do
+            echo "==== user $n"
+            curl -s -o /tmp/u -w "HTTP %{http_code}\n" "https://hub.docker.com/v2/users/$n/"
+            head -c 200 /tmp/u; echo
+            for r in 80h5 27h5; do
+              echo "-- $n/$r"
+              curl -s -o /tmp/r -w "HTTP %{http_code}\n" "https://hub.docker.com/v2/repositories/$n/$r/"
+              head -c 200 /tmp/r; echo
+            done
           done
-          for r in zzgpy/80h5 zzgpy/27h5; do
-            echo "==== $r"
-            echo -n "digest: "
-            TK=$(curl -s "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${r}:pull" | jq -r '.token // empty')
-            curl -sI -H "Authorization: Bearer $TK" \
-              -H "Accept: application/vnd.docker.distribution.manifest.v2+json" \
-              "https://registry-1.docker.io/v2/${r}/manifests/latest" | grep -i docker-content-digest || echo "(no digest)"
-          done
-
-      - name: Checkout
-        uses: actions/checkout@v4
 
       - name: Login hub api and PATCH description
         env:
@@ -54,17 +46,15 @@ jobs:
           echo "login ok"
           for r in 80h5 27h5; do
             python3 -c "import json,sys;print(json.dumps({'full_description':open(sys.argv[1]).read()}))" "h5desc/$r.md" > /tmp/body.json
-            echo "---- PATCH $DU/$r"
             code=$(curl -s -o /tmp/resp -w "%{http_code}" -X PATCH \
               "https://hub.docker.com/v2/repositories/$DU/$r/" \
               -H "Authorization: JWT $JWT" -H 'Content-Type: application/json' --data @/tmp/body.json)
-            echo "HTTP $code"
-            head -c 400 /tmp/resp; echo
+            echo "PATCH $DU/$r -> HTTP $code"
           done
           echo "---- verify"
           for r in 80h5 27h5; do
-            echo "== $DU/$r overview"
-            curl -s "https://hub.docker.com/v2/repositories/$DU/$r/" | jq -r '.full_description' | head -20
+            echo "== $DU/$r"
+            curl -s "https://hub.docker.com/v2/repositories/$DU/$r/" | jq -r '.full_description' | head -6
           done
 
       - name: Publish log to ci-log branch
