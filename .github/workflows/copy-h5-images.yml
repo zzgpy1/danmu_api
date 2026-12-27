@@ -2,15 +2,13 @@ name: Copy H5 Game Images To Docker Hub
 
 on:
   workflow_dispatch:
-    inputs:
-      sources:
-        description: "源镜像，空格分隔"
-        required: false
-        default: "systemsom/80h5 systemsom/27h5"
   push:
     paths:
       - ".github/workflows/copy-h5-images.yml"
       - "copy-trigger.txt"
+
+permissions:
+  contents: write
 
 jobs:
   copy:
@@ -21,37 +19,57 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
 
+      - name: Install skopeo
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq skopeo
+
       - name: Login Docker Hub
         run: echo "${{ secrets.DOCKER_PASSWORD }}" | docker login -u "${{ secrets.DOCKER_USERNAME }}" --password-stdin
 
-      - name: Setup Buildx
-        uses: docker/setup-buildx-action@v3
-
       - name: Copy images
+        continue-on-error: true
         env:
           DU: ${{ secrets.DOCKER_USERNAME }}
-          SOURCES: ${{ inputs.sources }}
         run: |
-          set -euo pipefail
-          SRC_LIST="${SOURCES:-systemsom/80h5 systemsom/27h5}"
-          for src in $SRC_LIST; do
+          exec > >(tee copy.log) 2>&1
+          set -x
+          echo "DU=$DU"
+          for src in systemsom/80h5 systemsom/27h5; do
             repo="${src##*/}"
-            echo "::group::${src} -> ${DU}/${repo}"
+            echo "==== ${src} -> ${DU}/${repo}"
             tags=$(curl -fsSL "https://hub.docker.com/v2/repositories/${src}/tags/?page_size=100" | jq -r '.results[].name')
-            echo "源 tag: $(echo $tags | tr '\n' ' ')"
+            echo "tags: $tags"
             for t in $tags; do
-              echo "--> ${src}:${t}"
-              docker buildx imagetools create -t "${DU}/${repo}:${t}" "${src}:${t}"
+              echo "---- ${src}:${t}"
+              skopeo --insecure-policy --retry-times 3 copy --all \
+                "docker://${src}:${t}" "docker://${DU}/${repo}:${t}" || echo "FAILED ${src}:${t}"
             done
-            echo "::endgroup::"
           done
 
       - name: Verify
+        continue-on-error: true
         env:
           DU: ${{ secrets.DOCKER_USERNAME }}
         run: |
           for r in 80h5 27h5; do
-            echo "== ${DU}/${r} =="
+            echo "== ${DU}/${r} ==" | tee -a copy.log
             curl -fsSL "https://hub.docker.com/v2/repositories/${DU}/${r}/tags/?page_size=20" \
-              | jq -r '.results[] | "\(.name)  \(.images[0].architecture)  \(.full_size) bytes  \(.last_updated)"' || true
+              | jq -r '.results[] | "\(.name)  \(.images[0].architecture)  \(.full_size) bytes  \(.last_updated)"' | tee -a copy.log || true
           done
+
+      - name: Publish log to ci-log branch
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          [ -f copy.log ] || echo "no log" > copy.log
+          git config --global user.name "gh-actions"
+          git config --global user.email "actions@github.com"
+          git clone -q --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" out || exit 0
+          cp copy.log out/copy-log.txt
+          cd out
+          git checkout -q -b ci-log 2>/dev/null || true
+          git add copy-log.txt
+          git commit -qm "copy log $(date -u +%FT%TZ)" || true
+          git push -q -f origin ci-log || true
